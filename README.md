@@ -1,50 +1,57 @@
-# RigGate — Robotics Pre-Flight Spec & Configuration Auditor
+# GhostClock — Browser-Local Pre-Launch Blindspot & Scale Risk Scanner
 
-RigGate is a pre-flight safety gate for robotics builders. It inspects URDF/XML, YAML, and JSON robot descriptions—plus optional controller override configs and an intended task/payload note—before you spawn a simulation or energize real hardware.
+GhostClock is a pre-launch static triage workbench for developers. It inspects uploaded `.zip` archives, selected folders, and pasted code snippets—plus optional project/environment files—to surface setup drift, configuration blind spots, code/logic smells, security exposure risks, and future scale pressure before you ship or hand off a project.
 
-> **Scope & Limitations:** Pre-flight configuration and triage aid—not a certified safety controller, formal verification engine, or replacement for simulation, hardware-in-the-loop (HIL), or bench testing. Cannot verify dynamics/physics, collisions, thermal/E-stop timing, Xacro/ROS macro expansion, or unredacted proprietary specs. Draft patches are unverified syntax edits.
+> **Scope & Limitations:** Browser-local static triage and pre-launch aid—not a compiler, type checker, formal verification engine, runtime sandbox, or replacement for CI checks, load testing, or security audits. It cannot execute code, compile every language, prove live runtime safety, verify database locks/auth/IDOR logic, or guarantee zero false positives or zero false negatives. Draft guidance and triage notes are unverified until checked by your own toolchain.
 
 ## Architecture
 
-RigGate uses a two-layer hybrid design so safety-critical checks never rely on probabilistic model guesses:
+GhostClock uses a 100% browser-local architecture with zero backend servers, zero database dependencies, and zero required API keys:
 
-1. **Deterministic Audit Engine (`src/shared/auditor.ts`) — Source of Truth**
-   - Shared TypeScript module executed identically on both client and Node.js server.
-   - Parses URDF/XML (`fast-xml-parser`), YAML (`js-yaml`), and JSON (`JSON.parse`) with a 250 KB size guard.
-   - Emits structured `BLOCK`, `WARN`, and `PASS` findings with exact key/tag paths, line numbers, **Observed** values, **Expected** constraints, and short **Fix** hints.
-   - Covers: inverted/equal bounds (`lower >= upper`), missing or non-positive effort/velocity caps, `NaN` / `Infinity` / `null` values, duplicate joint/link names, broken parent/child frame references, unit mismatches (degree-like radian bounds, millimeter-scale prismatic travel, non-SI units, oversized velocity/acceleration limits), cross-file controller drift, and task/payload contradictions (`kg`, `g`, `lb`, `m/s`, `RPM`, high-speed phrasing, hazard context).
+1. **Client Workbench & State Layer (`src/App.tsx`, `src/components/*`, `src/state/selectors.ts`)**
+   - Built with React 19, TypeScript, Vite, Tailwind CSS v4, JSZip, and `lucide-react`.
+   - Keeps `activeFindings` as the single source of truth across KPI cards, filters, `Hidden: N` / false-positive controls, Day 1/7/30/90 projections, and export bundles.
+   - Includes `ErrorBoundary.tsx`, `DropView.tsx`, `PasteModal.tsx`, `FindingDetail.tsx`, `ExportPanel.tsx`, `FilesCoverageView.tsx`, `TimeBombChart.tsx`, `Sidebar.tsx`, and `TopBar.tsx`.
 
-2. **Grounded Engineer Brief (`server/geminiExplainer.ts`) — UX Layer**
-   - Server-side Express endpoints (`POST /api/audit`, `POST /api/brief`) call the Gemini API using `@google/genai` with a strict JSON schema:
-     - `plain_english_summary` (max 3 sentences)
-     - `top_risks` (each citing a real `rule_id` and path from deterministic findings)
-     - `dry_run_checklist` (3–5 concrete bench verification steps)
-     - `human_verification_required` (explicit limits of static checks)
-   - Never exposes API keys to the browser and never overrides the deterministic verdict.
+2. **Deterministic Browser-Local Scanner Engine (`src/scanner/*`, `src/types/scanner.ts`, `src/utils/safeBrowser.ts`)**
+   - **Ingestion & Normalization (`ingest.ts`, `safeBrowser.ts`, `hash.ts`):** Handles `.zip` archives (including wrapped/corrupt/truncated archive guards), folder selections, and pasted snippets with BOM/CRLF normalization, truncation limits, and `scanId` cancellation on sample switches or resets.
+   - **Lexing & AST/Alias Helpers (`lexer.ts`, `astJs.ts`, `aliases.ts`):** Maps findings to 1-based line/column spans, strips comments/strings safely where supported without corrupting line numbers, and resolves aliases across files.
+   - **Rule & Risk Modules (`envGhost.ts`, `timeBomb.ts`, `securityAndGraph.ts`, `scanProject.ts`):** Evaluates cross-environment setup drift (`EnvGhost`), future scale/latency/cost pressure (`TimeBomb`), dependency/secret/sink patterns, and multi-language fallback heuristics.
+   - **Exporters (`exporters.ts`):** Generates deterministic outputs from the active scan state, including `ghostclock-report.json`, SARIF 2.1.0, `SETUP_GUIDE.md`, and `k6-load-test.js`.
 
-## Deterministic vs. AI Responsibilities
+## Multi-Language Inspection Tiers & Accuracy Model
 
-| Responsibility | Deterministic Engine | Grounded AI Brief |
+Because browser-local triage cannot run every compiler or runtime in the tab, GhostClock separates coverage into explicit tiers instead of claiming universal compiler verification:
+
+| Tier | Coverage Scope | Typical Signals | Honesty & Caveats |
+| :--- | :--- | :--- | :--- |
+| **Tier 1 — Deepest Client-Side** | JS/TS/JSX/TSX, Python, manifests & configs | Import/export mismatches, env drift, cleanup smells | Still does not replace `tsc`, ESLint, or runtime tests |
+| **Tier 2 — Structural & Pattern Rules** | SQL, Dockerfiles, CI workflows, shell scripts | Exposed secrets, unsafe execution patterns, config traps | Context-gated; cannot prove live DB or infra behavior |
+| **Tier 3 — Universal Fallback** | Any other pasted or archived language | Comment/string-aware heuristics, bracket/balance cues | Marked partial/unverified—never a "0 issues / safe" claim |
+
+## Responsibility Boundaries
+
+| Responsibility | GhostClock Browser Engine | External Tooling / Human Review |
 | :--- | :---: | :---: |
-| Syntax & XML/YAML/JSON parsing | Yes | No |
-| `BLOCK` / `WARN` / `PASS` verdict | Yes | No |
-| Joint bounds, TF refs, unit & drift checks | Yes | No |
-| One-click draft numeric fixes & LCS diff | Yes | No |
-| Concise plain-English summary & bench checklist | Fallback template | Optional enhancement |
-| Inventing numeric safety margins | Forbidden | Forbidden |
+| Client-side `.zip`, folder, and paste ingestion | Yes | Complementary CI/Git checks |
+| Deterministic triage & cross-view counts | Yes | Required |
+| Secret/placeholder & sink pattern hints | Yes | Manual security review |
+| Full compiler/type-checking & runtime execution | No | Required (`tsc`, language compilers, tests) |
+| Live load, concurrency, and billing verification | Estimates only | Required (`k6`, staging telemetry) |
+| Claiming production safety guarantees | Forbidden | Human sign-off required |
 
-## Included Fixtures
+## Bundled Samples & Verification Flows
 
-- **6-DOF Arm — Inverted Elbow Limit (`BLOCK`):** Inverted elbow bounds, degree-scale wrist limit, and controller velocity drift.
-- **Mobile Base — Missing TF Frame & Stale Effort (`BLOCK`):** Broken parent TF frame, zero effort/velocity caps, `.nan` damping, and huge acceleration.
-- **Gripper — Payload vs. Max Force Mismatch (`WARN`):** Valid JSON gripper whose force and speed caps conflict with a heavy glass beaker task near an operator.
-- **Benchtop Rover — Clean Baseline (`PASS`):** Consistent URDF and controller overrides aligned with a low-speed test track routine.
+- **VibeShop Checkout (Express · React · TS):** Exercises multi-file web/checkout setup checks, `EnvGhost` / `TimeBomb` summaries, and traffic/cost estimation controls.
+- **StudyBuddy FastAPI (Python · FastAPI · React):** Exercises backend/API configuration and cross-stack triage.
+- **CleanStarter Reference (TS · React · Vite):** Baseline reference project for comparing low-noise scan output.
 
-## Environment Variables (Server-Side Only)
+## Environment Variables & Secrets
 
-Configure secrets in `.env` locally (never commit `.env` to Git) or in your host's Secrets / Environment Variables panel:
+GhostClock requires **no API key** to scan, triage, or export in the browser:
 
 ```env
-# Optional — enables "Gemini Live" Engineer Briefs on the server.
-# RigGate runs fully offline with "Grounded Fallback" when unset or rate-limited.
-GEMINI_API_KEY="your_gemini_api_key"
+# Optional template placeholders present in AI Studio starter configs.
+# GhostClock itself runs 100% locally in the browser with zero backend API keys.
+GEMINI_API_KEY="MY_GEMINI_API_KEY"
+APP_URL="MY_APP_URL"
