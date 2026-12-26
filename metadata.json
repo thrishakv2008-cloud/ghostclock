@@ -1,0 +1,6 @@
+{
+  "name": "GhostClock",
+  "description": "Local browser-only pre-launch scanner that catches cross-laptop setup traps (EnvGhost) and future scale failures (TimeBomb) from any project ZIP, folder, or snippet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
