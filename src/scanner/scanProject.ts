@@ -112,9 +112,21 @@ export function scanProject(ingest: IngestResult): ScanReport {
     suppressionMap
   );
 
-  // Deduplicate overlapping rules on identical (file, line, ruleId) and attach secondaryEvidence
+  // Deduplicate overlapping rules on identical (file, line, ruleId) and collapse duplicate secret matches on the same line
   const deduped = new Map<string, Finding>();
+  const hardcodedSecretLines = new Set<string>();
   for (const finding of kept) {
+    if (finding.ruleId === 'EG-HARDCODED-SECRET') {
+      hardcodedSecretLines.add(`${finding.file}|${finding.line}`);
+    }
+  }
+  for (const finding of kept) {
+    if (
+      finding.ruleId === 'EG-SECRET-LITERAL' &&
+      hardcodedSecretLines.has(`${finding.file}|${finding.line}`)
+    ) {
+      continue;
+    }
     const key = `${finding.file}|${finding.line}|${finding.ruleId}`;
     const existing = deduped.get(key);
     if (!existing) {

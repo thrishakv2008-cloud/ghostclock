@@ -421,12 +421,12 @@ export function runSecurityAndPolyglotChecks(files: VirtualFile[]): Finding[] {
         }
       }
 
-      // SQL string interpolation (suppresses parameterized ? / $1 queries!)
+      // SQL string interpolation (suppresses parameterized ? / $1 / allowlisted helpers!)
       if (
-        (isJsFamily || isPython || isSql) &&
+        (isJsFamily || isPython || isSql || file.analysisTier === 3) &&
         /\b(SELECT|INSERT|UPDATE|DELETE)\b/i.test(noComment) &&
-        (/\$\{/.test(noComment) || (/\+\s*[a-zA-Z_]/.test(noComment) && /['"]\s*\+/.test(noComment))) &&
-        !/\$\d|\?\s*[,)]/.test(noComment)
+        (/\$\{/.test(noComment) || (/\+\s*[a-zA-Z_]/.test(noComment) && /['"]\s*\+/.test(noComment)) || /\bf['"].*\{/.test(noComment)) &&
+        !/\$\d|\?\s*[,)]|\b(allowlist|ALLOWED_TABLES|ALLOWED_COLUMNS|safeTable)\b/i.test(noComment)
       ) {
         findings.push({
           id: makeFindingId('envghost', 'EG-SQL-INTERP', file.path, lineNum, trimmed),
@@ -434,12 +434,12 @@ export function runSecurityAndPolyglotChecks(files: VirtualFile[]): Finding[] {
           ruleId: 'EG-SQL-INTERP',
           title: 'SQL query glues variables directly into text',
           severity: 'high',
-          confidence: 'likely',
+          confidence: file.analysisTier === 3 ? 'advisory' : 'likely',
           isHygiene: false,
           capability: file.capability,
           analysisTier: file.analysisTier,
-          detectionScope: 'ast-or-token',
-          accuracyTier: 'scoped-flow',
+          detectionScope: file.analysisTier === 3 ? 'heuristic-smell' : 'ast-or-token',
+          accuracyTier: file.analysisTier === 3 ? 'heuristic-estimate' : 'scoped-flow',
           bucket: 'security',
           file: file.path,
           line: lineNum,
@@ -451,7 +451,10 @@ export function runSecurityAndPolyglotChecks(files: VirtualFile[]): Finding[] {
           fixSummary: 'Use query parameters ($1, ?) instead of pasting variables into SQL.',
           whyAccurate: 'Detected SQL keyword with template interpolation or string concat and no parameter placeholders.',
           whyFalsePositive: 'Safe if only allowlisted table/column constants are interpolated.',
-          verificationLimit: 'Bounded line check; does not trace multi-line ORM builders.',
+          verificationLimit:
+            file.analysisTier === 3
+              ? 'Partial / Unverified by Compiler: universal fallback check only.'
+              : 'Bounded line check; does not trace multi-line ORM builders.',
           beforeCode: trimmed,
           afterCode: '// Use parameterized query instead:\n// db.query("SELECT * FROM users WHERE id = $1", [userId]);',
           category: 'Security Smell',
@@ -490,11 +493,12 @@ export function runSecurityAndPolyglotChecks(files: VirtualFile[]): Finding[] {
         });
       }
 
-      // Shell command string interpolation
+      // Shell command string interpolation (suppresses allowlisted helpers)
       if (
         (isJsFamily || isPython) &&
         /\b(?:child_process\.exec|execSync|os\.system)\s*\(/.test(noComment) &&
-        (/\$\{|\+\s*[a-zA-Z_]/.test(noComment))
+        /\$\{|\+\s*[a-zA-Z_]/.test(noComment) &&
+        !/\b(allowlist|ALLOWED_COMMANDS|escapeShellArg|shlex\.quote)\b/i.test(noComment)
       ) {
         findings.push({
           id: makeFindingId('envghost', 'EG-SHELL-INTERP', file.path, lineNum, trimmed),
@@ -526,18 +530,19 @@ export function runSecurityAndPolyglotChecks(files: VirtualFile[]): Finding[] {
         });
       }
 
-      // Tier 3 polyglot fallback: flag obvious hardcoded tokens cleanly
+      // Tier 3 Universal Paste Rule Pack (honest Partial / Unverified by Compiler fallback)
       if (file.analysisTier === 3) {
-        const hasRealToken = /['"](?:sk-[a-zA-Z0-9_-]{18,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|(?:ghp|gho)_[A-Za-z0-9]{20,})['"]/.test(
-          noComment
-        );
-        if (hasRealToken) {
+        // 1. Obvious hardcoded tokens (skip placeholders/examples)
+        const tokenMatch = noComment.match(
+          /['"](?:sk-[a-zA-Z0-9_-]{18,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}|sk_(?:live|test)_[0-9A-Za-z]{16,})['"]/
+        )?.[0];
+        if (tokenMatch && !/example|placeholder|changeme|dummy|xxxx|your_|sample_|mock_|fake_|test_key|000000/i.test(tokenMatch)) {
           const masked = trimmed.replace(/(['"])([^'"]{6})[^'"]+\1/g, '$1$2••••••••$1');
           findings.push({
             id: makeFindingId('envghost', 'EG-HARDCODED-SECRET', file.path, lineNum, masked),
             engine: 'envghost',
             ruleId: 'EG-HARDCODED-SECRET',
-            title: 'Possible hardcoded API key (fallback scan)',
+            title: 'Possible hardcoded API key (Partial / Unverified by Compiler)',
             severity: 'critical',
             confidence: 'likely',
             isHygiene: false,
@@ -550,17 +555,93 @@ export function runSecurityAndPolyglotChecks(files: VirtualFile[]): Finding[] {
             line: lineNum,
             fileRole: file.role,
             snippet: masked,
-            contextSnippet: masked,
+            contextSnippet: getRealContextSnippet(lexed.rawLines, lineNum, 1).replace(trimmed, masked),
             whyItBreaks: 'API keys typed right inside code get exposed when you share the project.',
             whenItTriggers: 'Immediately when shared or pushed to Git',
             fixSummary: 'Move the key to an environment variable and rotate it.',
-            whyAccurate: 'Matched a known API-key prefix pattern.',
-            whyFalsePositive: 'This language uses fallback text scanning — confirm it is not a fake example.',
-            verificationLimit: 'Not verified by a compiler for this language.',
+            whyAccurate: 'Matched a known API-key prefix pattern outside comments.',
+            whyFalsePositive: 'This language uses universal fallback scanning — confirm it is not a fake example.',
+            verificationLimit: 'Partial / Unverified by Compiler for this language.',
             beforeCode: masked,
             afterCode: '// Load this secret from an environment variable instead.',
             category: 'Secrets',
           });
+        }
+
+        // 2. Dynamic execution sinks across Go/Rust/Java/C/C++/C#/PHP/Ruby/Shell
+        const execSink = codeLine.match(
+          /\b(?:eval\s*\(|system\s*\(|popen\s*\(|shell_exec\s*\(|passthru\s*\(|Runtime\.getRuntime\(\)\.exec|Process\.Start|exec\.Command\s*\(|std::process::Command|unsafe\s*\{)/
+        );
+        if (execSink && !/\b(allowlist|ALLOWED_COMMANDS|escapeShellArg)\b/i.test(noComment)) {
+          findings.push({
+            id: makeFindingId('envghost', 'EG-UNIVERSAL-EXEC', file.path, lineNum, trimmed),
+            engine: 'envghost',
+            ruleId: 'EG-UNIVERSAL-EXEC',
+            title: `Dynamic command or unsafe block (${execSink[0].trim()})`,
+            severity: 'high',
+            confidence: 'advisory',
+            isHygiene: false,
+            capability: 'unsupported',
+            analysisTier: 3,
+            detectionScope: 'heuristic-smell',
+            accuracyTier: 'heuristic-estimate',
+            bucket: 'security',
+            file: file.path,
+            line: lineNum,
+            fileRole: file.role,
+            snippet: trimmed,
+            contextSnippet: getRealContextSnippet(lexed.rawLines, lineNum, 1),
+            whyItBreaks: 'Running shell commands, eval, or unsafe blocks can cause crashes or security holes if untrusted input reaches them.',
+            whenItTriggers: 'When untrusted input or edge-case memory reaches this line',
+            fixSummary: 'Avoid dynamic eval/shell strings; pass fixed commands with strict allowlisted arguments.',
+            whyAccurate: 'Matched a dynamic execution or unsafe construct outside comments.',
+            whyFalsePositive: 'May be safe if inputs are strictly hardcoded constants or wrapped safely.',
+            verificationLimit: 'Partial / Unverified by Compiler: universal text fallback only.',
+            beforeCode: trimmed,
+            afterCode: '// Avoid dynamic eval/shell interpolation; validate arguments against an allowlist.',
+            category: 'Security Smell',
+          });
+        }
+
+        // 3. Unbounded loops / retry smells in polyglot snippets
+        if (/\b(?:while\s*\(\s*true\s*\)|while\s+true\b|for\s*\{\s*$|loop\s*\{)/i.test(codeLine)) {
+          const ahead = lexed.codeLines.slice(i, Math.min(lexed.codeLines.length, i + 12)).join('\n');
+          const hasCapOrBreak = /\b(break|return|maxRetries|max_retries|attempts?|retry_limit|sleep|backoff)\b/i.test(ahead);
+          const hasIo = /\b(http|fetch|client\.|requests|curl|sql|query|db\.|send|dial|connect)\b/i.test(ahead);
+          if (hasIo || !hasCapOrBreak) {
+            findings.push({
+              id: makeFindingId('timebomb', 'TB-UNIVERSAL-LOOP', file.path, lineNum, trimmed),
+              engine: 'timebomb',
+              ruleId: 'TB-UNIVERSAL-LOOP',
+              title: 'Unbounded loop or retry without visible cap',
+              severity: hasIo ? 'high' : 'medium',
+              confidence: 'advisory',
+              isHygiene: false,
+              capability: 'unsupported',
+              analysisTier: 3,
+              detectionScope: 'heuristic-smell',
+              accuracyTier: 'heuristic-estimate',
+              bucket: 'scale',
+              file: file.path,
+              line: lineNum,
+              fileRole: file.role,
+              snippet: trimmed,
+              contextSnippet: getRealContextSnippet(lexed.rawLines, lineNum, 1),
+              whyItBreaks: 'A loop without an obvious stop limit or wait can freeze CPU or hammer external services during outages.',
+              whenItTriggers: 'When an external call fails or an exit condition is missed',
+              fixSummary: 'Add a clear max-attempt counter and backoff delay before retrying.',
+              whyAccurate: 'Matched an infinite-style loop header outside comments with no visible cap in the next 12 lines.',
+              whyFalsePositive: 'Server event loops and worker daemons intentionally loop forever with signals.',
+              verificationLimit: 'Partial / Unverified by Compiler: universal text fallback only.',
+              beforeCode: trimmed,
+              afterCode: '// Bound retries with a max counter and backoff delay.',
+              triggerDay: 7,
+              triggerUsers: 120,
+              riskWeight: 0.14,
+              costAmplifier: hasIo ? 2.0 : 0.6,
+              category: 'Cost & Loops',
+            });
+          }
         }
       }
     }

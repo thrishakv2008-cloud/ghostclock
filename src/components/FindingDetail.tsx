@@ -88,6 +88,11 @@ export function FindingDetail({
             <span className="px-1.5 py-0.5 rounded-xs border border-[#1e2d44] bg-[#060b14] text-[#c5d4e8]">
               {PLAIN_ENGINE_LABELS[finding.engine].name}
             </span>
+            {finding.analysisTier === 3 && (
+              <span className="px-1.5 py-0.5 rounded-xs border border-[#fbbf24]/40 bg-[#fbbf24]/10 text-[#fde68a]">
+                Partial / Unverified by Compiler
+              </span>
+            )}
             {techDetails && (
               <>
                 <span className="px-1.5 py-0.5 rounded-xs border border-[#1e2d44] bg-[#060b14] text-[#8fa3bf] font-mono">

@@ -7,6 +7,7 @@ import type {
   ScanCoverage,
   SkipReason,
   SkippedEntry,
+  SupportTier,
   VirtualFile,
 } from '../types/scanner';
 import { fnv1aHex } from './hash';
@@ -267,6 +268,81 @@ export function detectAnalysisTier(language: string): AnalysisTier {
   return 3;
 }
 
+export function detectSupportTier(tier: AnalysisTier): SupportTier {
+  if (tier === 1) return 'deep-static';
+  if (tier === 2) return 'heuristic-pack';
+  return 'universal-fallback';
+}
+
+/**
+ * Fingerprints pasted code snippets across common languages when the filename
+ * is missing, generic (e.g., snippet.txt), or mismatched.
+ */
+export function fingerprintSnippetLanguage(code: string, fileName = ''): string {
+  const sample = code.slice(0, 16_000);
+  const lower = sample.toLowerCase();
+
+  // Strong Dockerfile / YAML / JSON / SQL cues first
+  if (/^\s*FROM\s+[a-z0-9._/:@-]+/im.test(sample) && /^\s*(?:RUN|CMD|COPY|ADD|ENV|EXPOSE|WORKDIR|USER|ENTRYPOINT)\s+/im.test(sample)) {
+    return 'Dockerfile';
+  }
+  if (/^\s*\{[\s\S]*\}\s*$/.test(sample) && /"[^"]+"\s*:/.test(sample)) {
+    try {
+      JSON.parse(sample);
+      return 'JSON';
+    } catch {
+      // Fall through if not valid JSON
+    }
+  }
+  if (/^#!\/(?:usr\/bin\/env\s+|bin\/)(?:bash|sh|zsh)\b/m.test(sample)) {
+    return 'Shell';
+  }
+  if (/^<\?php\b/im.test(sample) || /\$[a-z_]\w*\s*=\s*/i.test(sample) && /\becho\b|\bfunction\b/.test(lower)) {
+    return 'PHP';
+  }
+  if (/\bpackage\s+main\b|\bfunc\s+\w+\s*\([^)]*\)\s*(?:\(|[a-zA-Z*[\]]+\s*\{)/.test(sample) && /\bfmt\.|\bhttp\.|\b:=/.test(sample)) {
+    return 'Go';
+  }
+  if (/\bfn\s+\w+\s*\([^)]*\)\s*(?:->|\{)|\blet\s+mut\s+|\bimpl\s+\w+|\buse\s+std::|\bprintln!\s*\(/.test(sample)) {
+    return 'Rust';
+  }
+  if (/\busing\s+System\b|\bnamespace\s+[A-Z][\w.]*|\bConsole\.WriteLine\b|\bpublic\s+async\s+Task\b/.test(sample)) {
+    return 'C#';
+  }
+  if (/\bpublic\s+class\s+\w+|\bSystem\.out\.println\b|\bprivate\s+static\s+final\b|\bpackage\s+[a-z][\w.]*;/.test(sample)) {
+    return 'Java';
+  }
+  if (/#include\s*<[^>]+>|\bstd::|\bint\s+main\s*\(|\bprintf\s*\(/.test(sample)) {
+    return 'C/C++';
+  }
+  if (/^\s*(?:def\s+\w+|class\s+\w+|require\s+['"][^'"]+['"])/m.test(sample) && /\b(?:puts\s+|end\s*$|do\s*\|)/m.test(sample)) {
+    return 'Ruby';
+  }
+  if (/^\s*(?:def\s+\w+|class\s+\w+|from\s+\w+\s+import\s+|import\s+(?:os|sys|json|re|requests|fastapi|flask)\b)/m.test(sample) && !/\b(?:function|const|let|var)\b/.test(sample)) {
+    return 'Python';
+  }
+  if (/\b(?:SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE)\b/i.test(sample) && !/\b(?:const|let|var|def|func)\b/.test(sample)) {
+    return 'SQL';
+  }
+  if (/\b(?:import\s+.*from\s+['"]|export\s+(?:default|const|function|interface|type)\s+|const\s+\w+\s*=\s*|useEffect\s*\(|fetch\s*\()/.test(sample)) {
+    const hasJsx = /<[A-Z][A-Za-z0-9]*[\s/>]|<\/[a-z]+>/.test(sample);
+    const hasTs = /:\s*(?:string|number|boolean|any|unknown|void|Record<|Promise<)|\binterface\s+\w+|\btype\s+\w+\s*=/.test(sample);
+    if (hasJsx && hasTs) return 'TSX';
+    if (hasJsx) return 'JSX';
+    if (hasTs) return 'TypeScript';
+    return 'JavaScript';
+  }
+  if (/^\s*[a-zA-Z0-9_-]+:\s*(?:\S.*)?$/m.test(sample) && /\n\s{2,}[a-zA-Z0-9_-]+:/m.test(sample)) {
+    return 'YAML';
+  }
+  if (/^\s*(?:export\s+[A-Z_]+=|set\s+-[a-z]+|curl\s+|echo\s+|npm\s+|pip\s+|docker\s+)/m.test(sample)) {
+    return 'Shell';
+  }
+
+  const fromName = detectLanguage(fileName);
+  return fromName === 'Text' ? 'Text' : fromName;
+}
+
 export function detectCommonWrapperDir(paths: string[]): string | null {
   const nonEmpty = paths.filter((p) => p && !p.startsWith('__MACOSX/'));
   if (nonEmpty.length === 0) return null;
@@ -320,24 +396,66 @@ function classifySkip(cleanPath: string): { reason: SkipReason; detail: string }
   return null;
 }
 
-function toVirtualFile(path: string, rawContent: string, languageOverride?: string): VirtualFile {
+function toVirtualFile(
+  path: string,
+  rawContent: string,
+  languageOverride?: string,
+  allowFingerprint = false
+): VirtualFile {
   const bomStripped = rawContent.charCodeAt(0) === 0xfeff;
   const withoutBom = bomStripped ? rawContent.slice(1) : rawContent;
   const crlfNormalized = /\r\n|\r/.test(withoutBom);
   const normalizedContent = withoutBom.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const language = languageOverride && languageOverride !== 'auto' ? languageOverride : detectLanguage(path);
+
+  let language: string;
+  let languageDetectedBy: VirtualFile['languageDetectedBy'] = 'filename';
+
+  if (languageOverride && languageOverride !== 'auto') {
+    language = languageOverride;
+    languageDetectedBy = 'override';
+  } else {
+    const byName = detectLanguage(path);
+    const baseLower = (path.split('/').pop() || path).toLowerCase();
+    const isGenericName =
+      byName === 'Text' ||
+      baseLower === 'snippet.ts' ||
+      baseLower === 'snippet.js' ||
+      baseLower === 'snippet.txt' ||
+      baseLower === 'paste.txt' ||
+      baseLower === 'code.txt';
+    if (allowFingerprint && isGenericName) {
+      const guessed = fingerprintSnippetLanguage(normalizedContent, path);
+      if (guessed !== 'Text') {
+        language = guessed;
+        languageDetectedBy = guessed === byName ? 'filename' : 'fingerprint';
+      } else {
+        language = byName;
+      }
+    } else {
+      language = byName;
+    }
+  }
+
+  const rawRole = classifyFileRole(path, normalizedContent);
+  const role =
+    allowFingerprint && rawRole === 'docs' && language !== 'Text' && language !== 'Markdown'
+      ? 'app'
+      : rawRole;
+  const analysisTier = detectAnalysisTier(language);
   return {
     path,
     content: normalizedContent,
     size: normalizedContent.length,
     lines: normalizedContent.split('\n').length,
     language,
-    role: classifyFileRole(path, normalizedContent),
+    role,
     capability: detectCapabilityTier(language),
-    analysisTier: detectAnalysisTier(language),
+    analysisTier,
+    supportTier: detectSupportTier(analysisTier),
     fileHash: fnv1aHex(normalizedContent),
     bomStripped,
     crlfNormalized,
+    languageDetectedBy,
   };
 }
 
@@ -379,7 +497,10 @@ export async function ingestZip(
   const compressedSize = Math.max(1, buffer.byteLength);
 
   const normalizedPaths = allEntries.map((entry) => normalizePosixPath(entry.name));
-  const wrapperDir = detectCommonWrapperDir(normalizedPaths);
+  const safeNormalizedPaths = allEntries
+    .filter((entry) => !hasUnsafePath(entry.name))
+    .map((entry) => normalizePosixPath(entry.name));
+  const wrapperDir = detectCommonWrapperDir(safeNormalizedPaths);
 
   const files: VirtualFile[] = [];
   const skipped: SkippedEntry[] = [];
@@ -680,15 +801,44 @@ export function ingestPaste(
   envText = '',
   languageOverride?: string
 ): IngestResult {
-  const cleanName = normalizePosixPath(fileName.trim() || 'snippet.ts') || 'snippet.ts';
+  const cleanName = normalizePosixPath(fileName.trim() || 'snippet.txt') || 'snippet.txt';
+  const warnings: string[] = [];
+
+  // Binary null-byte check for pasted blobs
+  if (code.includes('\u0000')) {
+    warnings.push('Pasted content contains binary null bytes and cannot be scanned safely as source code.');
+    return {
+      projectName: cleanName,
+      sourceLabel: 'Pasted snippet',
+      files: [],
+      skipped: [{ path: cleanName, reason: 'binary', detail: 'Binary null bytes detected in pasted text' }],
+      totalEntriesSeen: 1,
+      truncated: true,
+      truncatedFiles: 1,
+      peakBytesProcessed: code.length,
+      strippedWrapperDir: null,
+      warnings,
+      bomStrippedCount: 0,
+      crlfNormalizedCount: 0,
+      nonUtf8Warning: false,
+      workerFallbackUsed: false,
+      ingestDurationMs: 1,
+    };
+  }
+
   const truncated = code.length > MAX_FILE_SIZE_BYTES;
   const safeCode = truncated ? code.slice(0, MAX_FILE_SIZE_BYTES) : code;
-  const warnings: string[] = [];
   if (truncated) {
     warnings.push(`Pasted code exceeded 450 KB and was trimmed to the first ${Math.round(MAX_FILE_SIZE_BYTES / 1024)} KB.`);
   }
 
-  const vf = toVirtualFile(cleanName, safeCode, languageOverride);
+  const rawLines = safeCode.split(/\r\n|\r|\n/);
+  const maxLineLen = rawLines.reduce((m, l) => Math.max(m, l.length), 0);
+  if (maxLineLen > 10_000) {
+    warnings.push('Pasted snippet looks minified (line exceeds 10,000 characters). Line-based results may be partial.');
+  }
+
+  const vf = toVirtualFile(cleanName, safeCode, languageOverride, true);
   const files: VirtualFile[] = [vf];
   let bomStrippedCount = vf.bomStripped ? 1 : 0;
   let crlfNormalizedCount = vf.crlfNormalized ? 1 : 0;
@@ -870,6 +1020,17 @@ export function buildCoverage(
   if (suppressionsApplied > 3) healthScore -= 10;
   healthScore = Math.max(0, Math.min(100, healthScore));
 
+  const supportTier: SupportTier =
+    result.files.length === 0
+      ? 'universal-fallback'
+      : nonPrimaryCount > primaryCodeCount
+        ? 'universal-fallback'
+        : analysisTiers[1] > 0
+          ? 'deep-static'
+          : analysisTiers[2] > 0
+            ? 'heuristic-pack'
+            : 'universal-fallback';
+
   return {
     archiveName: result.sourceLabel,
     scannedAt: new Date().toISOString(),
@@ -881,6 +1042,7 @@ export function buildCoverage(
     excludedByRole,
     capabilityTiers,
     analysisTiers,
+    supportTier,
     manifestsDetected: Array.from(manifests).sort(),
     languagesDetected: Array.from(languages).sort(),
     warnings,

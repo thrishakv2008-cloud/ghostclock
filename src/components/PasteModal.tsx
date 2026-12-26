@@ -1,5 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import {
+  detectAnalysisTier,
+  detectSupportTier,
+  fingerprintSnippetLanguage,
+} from '../scanner/ingest';
 
 interface PasteModalProps {
   open: boolean;
@@ -24,14 +29,26 @@ app.get('/api/profile', async (req, res) => {
 app.listen(3000);`;
 
 export function PasteModal({ open, onClose, onSubmit }: PasteModalProps) {
-  const [fileName, setFileName] = useState('server.ts');
+  const [fileName, setFileName] = useState('snippet.txt');
   const [code, setCode] = useState(DEFAULT_SNIPPET);
   const [envText, setEnvText] = useState('');
   const [languageOverride, setLanguageOverride] = useState('auto');
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const lastFocusedRef = useRef<HTMLElement | null>(null);
+
+  const detectedLanguage = useMemo(() => {
+    if (languageOverride !== 'auto') return languageOverride;
+    return fingerprintSnippetLanguage(code, fileName);
+  }, [code, fileName, languageOverride]);
+
+  const detectedSupportTier = useMemo(
+    () => detectSupportTier(detectAnalysisTier(detectedLanguage)),
+    [detectedLanguage]
+  );
 
   useEffect(() => {
     if (!open) return;
+    lastFocusedRef.current = document.activeElement as HTMLElement | null;
     firstInputRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -40,14 +57,24 @@ export function PasteModal({ open, onClose, onSubmit }: PasteModalProps) {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      lastFocusedRef.current?.focus?.();
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
+  const tierLabel =
+    detectedSupportTier === 'deep-static'
+      ? 'Deep static check'
+      : detectedSupportTier === 'heuristic-pack'
+        ? 'Heuristic pack'
+        : 'Partial / Unverified by Compiler';
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2.5 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -55,21 +82,21 @@ export function PasteModal({ open, onClose, onSubmit }: PasteModalProps) {
       aria-modal="true"
       aria-label="Scan pasted code"
     >
-      <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto bg-[#0c1422] border border-[#1e2d44] rounded-xs">
-        <div className="sticky top-0 px-4 py-2.5 bg-[#111c2e] border-b border-[#1e2d44] flex items-center justify-between">
+      <div className="w-full max-w-2xl max-h-[92dvh] overflow-y-auto bg-[#0c1422] border border-[#1e2d44] rounded-xs min-h-0">
+        <div className="sticky top-0 z-10 px-4 py-2.5 bg-[#111c2e] border-b border-[#1e2d44] flex items-center justify-between gap-2">
           <h2 className="text-[13px] font-semibold text-[#e6edf7]">Scan pasted code</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1 text-[#8fa3bf] hover:text-[#e6edf7] cursor-pointer"
+            className="p-1.5 text-[#8fa3bf] hover:text-[#e6edf7] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-4 space-y-3">
+        <div className="p-3.5 sm:p-4 space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <div className="sm:col-span-2 flex items-center gap-2">
+            <div className="sm:col-span-2 flex items-center gap-2 min-w-0">
               <label htmlFor="modal-file" className="text-[11px] font-medium text-[#8fa3bf] shrink-0">
                 File name
               </label>
@@ -78,35 +105,60 @@ export function PasteModal({ open, onClose, onSubmit }: PasteModalProps) {
                 id="modal-file"
                 value={fileName}
                 onChange={(e) => setFileName(e.target.value)}
-                placeholder="server.ts or main.py"
-                className="flex-1 min-w-0 px-2.5 py-1.5 text-[12px] font-mono bg-[#060b14] border border-[#1e2d44] rounded-xs text-[#e6edf7] focus:outline-none focus:border-[#60a5fa]"
+                placeholder="snippet.txt, server.ts, main.py..."
+                className="flex-1 min-w-0 px-2.5 py-2 sm:py-1.5 text-[12px] font-mono bg-[#060b14] border border-[#1e2d44] rounded-xs text-[#e6edf7] focus:outline-none focus:border-[#60a5fa]"
               />
             </div>
             <select
               value={languageOverride}
               onChange={(e) => setLanguageOverride(e.target.value)}
               aria-label="Language override"
-              className="px-2 py-1.5 text-[11px] bg-[#060b14] border border-[#1e2d44] rounded-xs text-[#e6edf7] focus:outline-none focus:border-[#60a5fa]"
+              className="px-2 py-2 sm:py-1.5 text-[11px] bg-[#060b14] border border-[#1e2d44] rounded-xs text-[#e6edf7] focus:outline-none focus:border-[#60a5fa]"
             >
               <option value="auto">Language: Auto</option>
               <option value="TypeScript">TypeScript</option>
               <option value="TSX">TSX (React)</option>
               <option value="JavaScript">JavaScript</option>
+              <option value="JSX">JSX (React)</option>
               <option value="Python">Python</option>
               <option value="SQL">SQL</option>
               <option value="Dockerfile">Dockerfile</option>
               <option value="YAML">YAML / CI</option>
+              <option value="JSON">JSON</option>
+              <option value="Shell">Shell / Bash</option>
               <option value="Go">Go (fallback)</option>
               <option value="Rust">Rust (fallback)</option>
               <option value="Java">Java (fallback)</option>
+              <option value="C/C++">C / C++ (fallback)</option>
+              <option value="C#">C# (fallback)</option>
+              <option value="PHP">PHP (fallback)</option>
+              <option value="Ruby">Ruby (fallback)</option>
+              <option value="Text">Other / Plain text</option>
             </select>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-[#060b14] border border-[#1e2d44] rounded-xs px-2.5 py-1.5">
+            <span className="text-[#c5d4e8]">
+              Detected: <strong className="text-[#60a5fa]">{detectedLanguage}</strong>
+            </span>
+            <span
+              className={
+                detectedSupportTier === 'universal-fallback'
+                  ? 'text-[#fbbf24]'
+                  : detectedSupportTier === 'heuristic-pack'
+                    ? 'text-[#c5d4e8]'
+                    : 'text-[#4ade80]'
+              }
+            >
+              {tierLabel}
+            </span>
           </div>
 
           <textarea
             value={code}
             onChange={(e) => setCode(e.target.value)}
-            rows={11}
-            placeholder="Paste JavaScript, TypeScript, React, Python, SQL, Dockerfile, or other code..."
+            rows={10}
+            placeholder="Paste JavaScript, TypeScript, React, Python, Go, Rust, Java, C/C++, C#, PHP, Ruby, SQL, Dockerfile, YAML, or Shell code..."
             className="w-full p-3 text-[12px] font-mono leading-relaxed bg-[#060b14] border border-[#1e2d44] rounded-xs text-[#e6edf7] focus:outline-none focus:border-[#60a5fa] resize-y"
           />
 
@@ -132,7 +184,7 @@ export function PasteModal({ open, onClose, onSubmit }: PasteModalProps) {
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-1.5 text-[12px] font-medium text-[#c5d4e8] hover:text-[#e6edf7] bg-[#111c2e] border border-[#2a3f5f] rounded-xs cursor-pointer"
+              className="px-3.5 py-2 sm:py-1.5 text-[12px] font-medium text-[#c5d4e8] hover:text-[#e6edf7] bg-[#111c2e] border border-[#2a3f5f] rounded-xs cursor-pointer"
             >
               Cancel
             </button>
@@ -143,7 +195,7 @@ export function PasteModal({ open, onClose, onSubmit }: PasteModalProps) {
                 onSubmit(fileName, code, envText, languageOverride);
                 onClose();
               }}
-              className="px-3.5 py-1.5 text-[12px] font-medium text-[#060b14] bg-[#60a5fa] hover:bg-[#93c5fd] disabled:opacity-40 rounded-xs cursor-pointer"
+              className="px-4 py-2 sm:py-1.5 text-[12px] font-medium text-[#060b14] bg-[#60a5fa] hover:bg-[#93c5fd] disabled:opacity-40 rounded-xs cursor-pointer"
             >
               Run scan
             </button>

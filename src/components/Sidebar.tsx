@@ -163,7 +163,7 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={onTriggerZip}
-                className="py-1.5 px-2 text-[11px] font-medium text-[#e6edf7] bg-[#17253b] hover:bg-[#1f314d] border border-[#2a3f5f] rounded-xs flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                className="py-2 sm:py-1.5 px-2 text-[11px] font-medium text-[#e6edf7] bg-[#17253b] hover:bg-[#1f314d] border border-[#2a3f5f] rounded-xs flex flex-col items-center gap-1 cursor-pointer transition-colors"
               >
                 <Upload className="w-3.5 h-3.5 text-[#60a5fa]" />
                 .zip
@@ -171,7 +171,7 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={onTriggerFolder}
-                className="py-1.5 px-2 text-[11px] font-medium text-[#e6edf7] bg-[#17253b] hover:bg-[#1f314d] border border-[#2a3f5f] rounded-xs flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                className="py-2 sm:py-1.5 px-2 text-[11px] font-medium text-[#e6edf7] bg-[#17253b] hover:bg-[#1f314d] border border-[#2a3f5f] rounded-xs flex flex-col items-center gap-1 cursor-pointer transition-colors"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-[#60a5fa]" />
                 Folder
@@ -179,12 +179,15 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={onOpenPaste}
-                className="py-1.5 px-2 text-[11px] font-medium text-[#e6edf7] bg-[#17253b] hover:bg-[#1f314d] border border-[#2a3f5f] rounded-xs flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                className="py-2 sm:py-1.5 px-2 text-[11px] font-medium text-[#e6edf7] bg-[#17253b] hover:bg-[#1f314d] border border-[#2a3f5f] rounded-xs flex flex-col items-center gap-1 cursor-pointer transition-colors"
               >
                 <Code2 className="w-3.5 h-3.5 text-[#60a5fa]" />
                 Paste
               </button>
             </div>
+            <p className="text-[10px] text-[#6d829f] sm:hidden">
+              If your phone blocks .zip/folder pickers, tap Paste or pick a sample below.
+            </p>
 
             <div className="space-y-1">
               <p className="text-[10px] text-[#8fa3bf]">Try a sample project</p>

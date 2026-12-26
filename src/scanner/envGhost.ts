@@ -484,26 +484,31 @@ export function runEnvGhost(files: VirtualFile[], coverage: ScanCoverage): EnvGh
       let secretMatched = false;
       for (const rule of tokenRules) {
         const hit = noComment.match(rule.re)?.[0];
-        if (hit && !/example|placeholder|changeme|dummy|xxxx|your_/i.test(hit)) {
+        if (hit && !/example|placeholder|changeme|dummy|xxxx|your_|sample_|mock_|fake_|demo_|test_key|000000/i.test(hit)) {
           secretMatched = true;
           const masked = maskSecretValue(trimmedRaw);
           findings.push({
             id: makeFindingId('envghost', 'EG-HARDCODED-SECRET', file.path, lineNum, masked),
             engine: 'envghost',
             ruleId: 'EG-HARDCODED-SECRET',
-            title: `Hardcoded ${rule.label}`,
-            severity: 'critical',
-            confidence: 'confirmed',
-            isHygiene: false,
+            title: isTestOrFixture ? `Possible test token (${rule.label})` : `Hardcoded ${rule.label}`,
+            severity: isTestOrFixture ? 'low' : 'critical',
+            confidence: isTestOrFixture ? 'advisory' : 'confirmed',
+            isHygiene: isTestOrFixture,
             capability: file.capability,
             file: file.path,
             line: lineNum,
             fileRole: file.role,
             snippet: masked,
             contextSnippet: getRealContextSnippet(lexed.rawLines, lineNum).replace(trimmedRaw, masked),
-            whyItBreaks: 'Secrets embedded in source code leak immediately when zipped, shared, or committed, and trigger automated provider revocation.',
-            whenItTriggers: 'Immediately on share or commit',
+            whyItBreaks: isTestOrFixture
+              ? 'Looks like a token inside a test/fixture file — verify it is synthetic and never a real credential.'
+              : 'Secrets embedded in source code leak immediately when zipped, shared, or committed, and trigger automated provider revocation.',
+            whenItTriggers: isTestOrFixture ? 'If a real key was accidentally pasted into a test file' : 'Immediately on share or commit',
             fixSummary: 'Move the credential into a local .env file, reference it via environment variables, and rotate the exposed key.',
+            whyFalsePositive: isTestOrFixture
+              ? 'Test files often use realistic-looking fake strings.'
+              : 'Confirm this string is not a synthetic example or documentation sample.',
             beforeCode: masked,
             afterCode: isPython
               ? 'API_KEY = os.environ["API_KEY"]'
@@ -517,7 +522,7 @@ export function runEnvGhost(files: VirtualFile[], coverage: ScanCoverage): EnvGh
       // Quoted credential literal (ignores TS `password: string`)
       if (!secretMatched && !isTestOrFixture) {
         const credMatch = noComment.match(/\b(password|passwd|api_?secret|jwt_?secret|db_?pass)\s*[:=]\s*['"]([^'"]{6,})['"]/i);
-        if (credMatch && !/example|placeholder|changeme|your_|xxx|dummy|redacted|mock/i.test(credMatch[2])) {
+        if (credMatch && !/example|placeholder|changeme|your_|xxx|dummy|redacted|mock|sample|fake|demo|000000/i.test(credMatch[2])) {
           const masked = trimmedRaw.replace(credMatch[2], '••••••••');
           findings.push({
             id: makeFindingId('envghost', 'EG-SECRET-LITERAL', file.path, lineNum, masked),

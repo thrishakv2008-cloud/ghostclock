@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { SAMPLE_PROJECTS, sampleToIngestResult } from '../src/data/samples';
-import { hasUnsafePath, ingestPaste, ingestRawMap, ingestZip } from '../src/scanner/ingest';
+import {
+  fingerprintSnippetLanguage,
+  hasUnsafePath,
+  ingestPaste,
+  ingestRawMap,
+  ingestZip,
+} from '../src/scanner/ingest';
+import { lexSource } from '../src/scanner/lexer';
 import { computeScanDelta, scanProject } from '../src/scanner/scanProject';
 import { computeTimelineProjection } from '../src/scanner/timeBomb';
 import {
@@ -277,6 +284,68 @@ async function runTests() {
 
     const checklist = generatePrChecklist(report, afterActive);
     assert.ok(checklist.includes('- [ ]'));
+  });
+
+  // 12. Paste fingerprinting across polyglot languages & manual override
+  await check('Paste fingerprinting detects polyglot snippets and respects manual override', () => {
+    assert.equal(fingerprintSnippetLanguage('package main\nfunc main() { fmt.Println("hi") }'), 'Go');
+    assert.equal(fingerprintSnippetLanguage('fn main() {\n  let mut x = 1;\n  println!("{}", x);\n}'), 'Rust');
+    assert.equal(fingerprintSnippetLanguage('public class App {\n  public static void main(String[] a) { System.out.println("x"); }\n}'), 'Java');
+    assert.equal(fingerprintSnippetLanguage('#include <stdio.h>\nint main() { printf("hi"); }'), 'C/C++');
+    assert.equal(fingerprintSnippetLanguage('using System;\nConsole.WriteLine("hi");'), 'C#');
+    assert.equal(fingerprintSnippetLanguage('<?php\necho "hi";'), 'PHP');
+    assert.equal(fingerprintSnippetLanguage('def greet\n  puts "hi"\nend'), 'Ruby');
+    assert.equal(fingerprintSnippetLanguage('SELECT id FROM users WHERE active = 1'), 'SQL');
+    assert.equal(fingerprintSnippetLanguage('FROM node:20\nUSER root\nCMD ["node", "index.js"]'), 'Dockerfile');
+    assert.equal(fingerprintSnippetLanguage('#!/usr/bin/env bash\necho hi'), 'Shell');
+    assert.equal(fingerprintSnippetLanguage('{"name": "demo"}'), 'JSON');
+
+    const overridden = ingestPaste('snippet.txt', 'print("hi")', '', 'Rust');
+    assert.equal(overridden.files[0].language, 'Rust');
+    assert.equal(overridden.files[0].supportTier, 'universal-fallback');
+  });
+
+  // 13. Universal Paste Rule Pack + C-style/SQL comment stripping line accuracy
+  await check('Universal Paste Rule Pack maps 1-based lines accurately and sets universal-fallback tier', () => {
+    const goCode = [
+      'package main',
+      '// const ignored = "sk-live12345678901234567890"',
+      'func run() {',
+      '  for {',
+      '    http.Get("https://example.com")',
+      '  }',
+      '  exec.Command("sh", "-c", userInput)',
+      '}',
+    ].join('\n');
+    const lexed = lexSource(goCode, 'Go');
+    assert.equal(lexed.stringMaskedLines.length, goCode.split('\n').length);
+    assert.ok(!lexed.stringMaskedLines[1].includes('sk-live'), 'Comment line must be masked');
+
+    const report = scanProject(ingestPaste('snippet.txt', goCode));
+    assert.equal(report.coverage.supportTier, 'universal-fallback');
+    assert.ok(!report.findings.some((f) => f.ruleId === 'EG-HARDCODED-SECRET'), 'Commented secret must not fire');
+    const loopHit = report.findings.find((f) => f.ruleId === 'TB-UNIVERSAL-LOOP');
+    const execHit = report.findings.find((f) => f.ruleId === 'EG-UNIVERSAL-EXEC');
+    assert.equal(loopHit?.line, 4);
+    assert.equal(execHit?.line, 7);
+
+    const sqlLex = lexSource('-- SELECT ${bad}\nSELECT * FROM users WHERE id = $1', 'SQL');
+    assert.equal(sqlLex.stringMaskedLines.length, 2);
+    assert.ok(!sqlLex.stringMaskedLines[0].includes('SELECT'));
+  });
+
+  // 14. Binary, minified, and huge paste guards
+  await check('Binary, minified, and oversized pastes are safely guarded', () => {
+    const binary = ingestPaste('blob.txt', 'abc\u0000def');
+    assert.equal(binary.files.length, 0);
+    assert.equal(binary.skipped[0]?.reason, 'binary');
+
+    const minified = ingestPaste('bundle.js', 'const a=1;' + 'x'.repeat(11_000));
+    assert.ok(minified.warnings.some((w) => /minified/i.test(w)));
+
+    const huge = ingestPaste('big.ts', 'const x = 1;\n'.repeat(40_000));
+    assert.equal(huge.truncated, true);
+    assert.ok(huge.warnings.some((w) => /450 KB/i.test(w)));
   });
 
   console.log(`\nAll ${passed} GhostClock verification checks passed.`);

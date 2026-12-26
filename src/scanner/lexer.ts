@@ -12,6 +12,19 @@ function isJsFamily(language: string): boolean {
   return language === 'TypeScript' || language === 'TSX' || language === 'JavaScript' || language === 'JSX';
 }
 
+function isCStyleFamily(language: string): boolean {
+  return (
+    language === 'Go' ||
+    language === 'Rust' ||
+    language === 'Java' ||
+    language === 'C/C++' ||
+    language === 'C#' ||
+    language === 'PHP' ||
+    language === 'Swift' ||
+    language === 'Dart'
+  );
+}
+
 /**
  * Lightweight state-machine lexer preserving exact 1-based line numbers.
  * - `stringMaskedLines`: strips comments only (keeps string literals for path/secret/env checks)
@@ -21,13 +34,16 @@ export function lexSource(content: string, language: string): LexedFile {
   const normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const rawLines = normalized.split('\n');
 
-  if (language === 'Python') {
+  if (language === 'Python' || language === 'Ruby') {
     return lexPython(normalized, rawLines);
   }
-  if (isJsFamily(language)) {
+  if (isJsFamily(language) || isCStyleFamily(language)) {
     return lexJs(normalized, rawLines);
   }
-  if (language === 'YAML' || language === 'Shell' || language === 'Dockerfile' || language === 'Environment') {
+  if (language === 'SQL') {
+    return lexSql(normalized, rawLines);
+  }
+  if (language === 'YAML' || language === 'Shell' || language === 'Dockerfile' || language === 'Environment' || language === 'TOML') {
     const stripped = rawLines.map((line) => {
       const trimmed = line.trimStart();
       if (trimmed.startsWith('#')) return ' '.repeat(line.length);
@@ -37,6 +53,114 @@ export function lexSource(content: string, language: string): LexedFile {
     return { rawLines, stringMaskedLines: stripped, codeLines: stripped };
   }
   return { rawLines, stringMaskedLines: rawLines, codeLines: rawLines };
+}
+
+function lexSql(source: string, rawLines: string[]): LexedFile {
+  const n = source.length;
+  const noComments: string[] = new Array(n);
+  const codeOnly: string[] = new Array(n);
+
+  let i = 0;
+  let state: 'code' | 'line_comment' | 'block_comment' | 'single' | 'double' = 'code';
+
+  while (i < n) {
+    const ch = source[i];
+    const next = i + 1 < n ? source[i + 1] : '';
+
+    if (state === 'code') {
+      if (ch === '-' && next === '-') {
+        noComments[i] = ' ';
+        noComments[i + 1] = ' ';
+        codeOnly[i] = ' ';
+        codeOnly[i + 1] = ' ';
+        i += 2;
+        state = 'line_comment';
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        noComments[i] = ' ';
+        noComments[i + 1] = ' ';
+        codeOnly[i] = ' ';
+        codeOnly[i + 1] = ' ';
+        i += 2;
+        state = 'block_comment';
+        continue;
+      }
+      if (ch === "'") {
+        noComments[i] = ch;
+        codeOnly[i] = ch;
+        i++;
+        state = 'single';
+        continue;
+      }
+      if (ch === '"') {
+        noComments[i] = ch;
+        codeOnly[i] = ch;
+        i++;
+        state = 'double';
+        continue;
+      }
+      noComments[i] = ch;
+      codeOnly[i] = ch;
+      i++;
+      continue;
+    }
+
+    if (state === 'line_comment') {
+      if (ch === '\n') {
+        noComments[i] = '\n';
+        codeOnly[i] = '\n';
+        state = 'code';
+      } else {
+        noComments[i] = ' ';
+        codeOnly[i] = ' ';
+      }
+      i++;
+      continue;
+    }
+
+    if (state === 'block_comment') {
+      if (ch === '*' && next === '/') {
+        noComments[i] = ' ';
+        noComments[i + 1] = ' ';
+        codeOnly[i] = ' ';
+        codeOnly[i + 1] = ' ';
+        i += 2;
+        state = 'code';
+        continue;
+      }
+      noComments[i] = ch === '\n' ? '\n' : ' ';
+      codeOnly[i] = ch === '\n' ? '\n' : ' ';
+      i++;
+      continue;
+    }
+
+    const delim = state === 'single' ? "'" : '"';
+    if (ch === delim && next === delim) {
+      noComments[i] = ch;
+      noComments[i + 1] = next;
+      codeOnly[i] = ' ';
+      codeOnly[i + 1] = ' ';
+      i += 2;
+      continue;
+    }
+    if (ch === delim) {
+      noComments[i] = ch;
+      codeOnly[i] = ch;
+      i++;
+      state = 'code';
+      continue;
+    }
+    noComments[i] = ch;
+    codeOnly[i] = ch === '\n' ? '\n' : ' ';
+    i++;
+  }
+
+  return {
+    rawLines,
+    stringMaskedLines: noComments.join('').split('\n'),
+    codeLines: codeOnly.join('').split('\n'),
+  };
 }
 
 function findUnquotedHash(line: string): number {

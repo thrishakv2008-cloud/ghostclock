@@ -10,6 +10,8 @@ export type CapabilityTier = 'ast-backed' | 'windowed-heuristic' | 'unsupported'
 
 export type AnalysisTier = 1 | 2 | 3;
 
+export type SupportTier = 'deep-static' | 'heuristic-pack' | 'universal-fallback';
+
 export type DetectionScope = 'manifest-check' | 'ast-or-token' | 'heuristic-smell';
 
 export type AccuracyTier = 'verified-syntax-or-manifest' | 'scoped-flow' | 'heuristic-estimate';
@@ -44,9 +46,11 @@ export interface VirtualFile {
   role: FileRole;
   capability: CapabilityTier;
   analysisTier: AnalysisTier;
+  supportTier: SupportTier;
   fileHash: string;
   bomStripped?: boolean;
   crlfNormalized?: boolean;
+  languageDetectedBy?: 'filename' | 'fingerprint' | 'override';
 }
 
 export interface SkippedEntry {
@@ -66,6 +70,7 @@ export interface ScanCoverage {
   excludedByRole: Partial<Record<FileRole, number>>;
   capabilityTiers: Record<CapabilityTier, number>;
   analysisTiers: Record<AnalysisTier, number>;
+  supportTier: SupportTier;
   manifestsDetected: string[];
   languagesDetected: string[];
   warnings: string[];

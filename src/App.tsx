@@ -346,12 +346,14 @@ function Workbench() {
     if (!report) return [];
     const engineFilter =
       activeTab === 'envghost' ? 'envghost' : activeTab === 'timebomb' ? 'timebomb' : 'all';
+    const baseList = showDismissed
+      ? report.findings.filter(
+          (f) => !f.isHygiene && (includeTestConfig || (f.fileRole !== 'test' && f.fileRole !== 'fixture'))
+        )
+      : activeFindings;
 
-    return report.findings.filter((f) => {
-      if (f.isHygiene) return false;
+    return baseList.filter((f) => {
       if (engineFilter !== 'all' && f.engine !== engineFilter) return false;
-      if (!showDismissed && dismissedIds.has(f.id)) return false;
-      if (!includeTestConfig && (f.fileRole === 'test' || f.fileRole === 'fixture')) return false;
       if (severityFilter !== 'all' && f.severity !== severityFilter) return false;
       if (confidenceFilter !== 'all' && f.confidence !== confidenceFilter) return false;
       if (searchQuery.trim()) {
@@ -363,8 +365,8 @@ function Workbench() {
     });
   }, [
     report,
+    activeFindings,
     activeTab,
-    dismissedIds,
     showDismissed,
     includeTestConfig,
     severityFilter,
@@ -444,17 +446,27 @@ function Workbench() {
   const topBlocker = activeFindings[0] ?? null;
   const blockerCount = counts.critical + counts.high;
   const slowdownCount = counts.medium + counts.low;
+  const isUniversalFallback = report?.coverage.supportTier === 'universal-fallback';
+  const bucketCounts = useMemo(() => {
+    const out = { setup: 0, logic: 0, security: 0, scale: 0 };
+    for (const f of activeFindings) out[f.bucket] += 1;
+    return out;
+  }, [activeFindings]);
   const setupSummaryText =
     counts.envGhost === 0
-      ? 'Looks ready to open on another laptop (still test a fresh install).'
+      ? isUniversalFallback
+        ? 'Fallback scan only — compiler & full setup checks did not run for this language.'
+        : 'Looks ready to open on another laptop (still test a fresh install).'
       : `${counts.envGhost} setup problem${counts.envGhost === 1 ? '' : 's'} could stop a teammate from running this.`;
   const futureSummaryText =
     counts.timeBomb === 0
-      ? 'No big traffic or cost smells spotted right now.'
+      ? isUniversalFallback
+        ? 'Fallback scan only — deep timeout/leak rules do not cover this language.'
+        : 'No big traffic or cost smells spotted right now.'
       : `${counts.timeBomb} warning${counts.timeBomb === 1 ? '' : 's'} could slow down or cost extra money later.`;
 
   return (
-    <div className="min-h-screen bg-[#060b14] text-[#e6edf7] flex flex-col">
+    <div className="min-h-screen bg-[#060b14] text-[#e6edf7] flex flex-col overflow-x-hidden">
       <TopBar
         report={report}
         dismissedCount={counts.dismissed}
@@ -698,7 +710,7 @@ function Workbench() {
                       </div>
                     )}
 
-                    {/* Fix in order + Who fixes what first */}
+                    {/* Fix in order + 4-bucket grouping */}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11.5px]">
                       <div className="bg-[#0c1422] border border-[#1e2d44] rounded-xs px-3 py-2 flex items-center justify-between">
                         <span className="text-[#c5d4e8]">Blockers (fix before sharing)</span>
@@ -711,6 +723,25 @@ function Workbench() {
                       <div className="bg-[#0c1422] border border-[#1e2d44] rounded-xs px-3 py-2 flex items-center justify-between">
                         <span className="text-[#c5d4e8]">Nice-to-fix tidy-ups</span>
                         <strong className="font-mono text-[#8fa3bf] tabular-nums">{counts.hygiene}</strong>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+                      <div className="bg-[#0c1422] border border-[#1e2d44] rounded-xs px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[#c5d4e8]">Setup & Config</span>
+                        <strong className="font-mono text-[#60a5fa] tabular-nums">{bucketCounts.setup}</strong>
+                      </div>
+                      <div className="bg-[#0c1422] border border-[#1e2d44] rounded-xs px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[#c5d4e8]">Code & Logic</span>
+                        <strong className="font-mono text-[#fbbf24] tabular-nums">{bucketCounts.logic}</strong>
+                      </div>
+                      <div className="bg-[#0c1422] border border-[#1e2d44] rounded-xs px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[#c5d4e8]">Security & Exposure</span>
+                        <strong className="font-mono text-[#f87171] tabular-nums">{bucketCounts.security}</strong>
+                      </div>
+                      <div className="bg-[#0c1422] border border-[#1e2d44] rounded-xs px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[#c5d4e8]">Cleanup & Scale</span>
+                        <strong className="font-mono text-[#c5d4e8] tabular-nums">{bucketCounts.scale}</strong>
                       </div>
                     </div>
 
@@ -750,8 +781,14 @@ function Workbench() {
                         </span>
                       </div>
                       {filteredFindings.length === 0 ? (
-                        <div className="p-6 text-center text-[12px] text-[#4ade80]">
-                          No active setup or smell issues match your filter (runtime & security still need testing).
+                        <div
+                          className={`p-6 text-center text-[12px] ${
+                            isUniversalFallback ? 'text-[#fde68a]' : 'text-[#4ade80]'
+                          }`}
+                        >
+                          {isUniversalFallback
+                            ? 'Partial / Unverified by Compiler — fallback scan found 0 matches, which does NOT confirm this snippet is safe or bug-free.'
+                            : 'No active setup or smell issues match your filter (runtime & security still need testing).'}
                         </div>
                       ) : (
                         <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
@@ -841,8 +878,14 @@ function Workbench() {
                         </div>
 
                         {filteredFindings.length === 0 ? (
-                          <div className="p-5 text-center text-[12px] text-[#4ade80]">
-                            No active issues in this section (runtime still needs testing).
+                          <div
+                            className={`p-5 text-center text-[12px] ${
+                              isUniversalFallback ? 'text-[#fde68a]' : 'text-[#4ade80]'
+                            }`}
+                          >
+                            {isUniversalFallback
+                              ? 'Partial / Unverified by Compiler — 0 fallback matches does not prove this code is safe.'
+                              : 'No active issues in this section (runtime still needs testing).'}
                           </div>
                         ) : (
                           <div className="divide-y divide-[#182438] max-h-[520px] overflow-y-auto">
